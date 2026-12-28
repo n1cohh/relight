@@ -147,6 +147,7 @@ function hook(name, callbacks) {
 
 let tracedModules = [];
 let importSlots = new Map();    // address of an import table slot -> function name
+let targets = {};               // address of an imported function -> its name
 let stubs = {};                 // address of a stub that jumps through a slot -> function name
 
 function wantModule(m) {
@@ -170,6 +171,54 @@ function prepareRecorder() {
     mark: new NativeFunction(cm.mark, 'void', ['uint64', 'uint64', 'uint64', 'uint64', 'uint64']) };
 }
 
+/* Programs built without stubs keep imports in a part of the table that Frida does
+ * not list. The relocations say which slot is for which function. */
+function addTableEntries(m) {
+  const sections = {};
+  for (const x of m.enumerateSections()) sections[x.name] = x;
+  const relocations = sections[X64 ? '.rela.dyn' : '.rel.dyn'];
+  const symbols = sections['.dynsym'], strings = sections['.dynstr'];
+  if (!relocations || !symbols || !strings) return;
+  const size = X64 ? 24 : 8, GLOB_DAT = 6;
+  for (let at = 0; at + size <= relocations.size; at += size) {
+    const r = relocations.address.add(at);
+    const type = X64 ? r.add(8).readU32() : r.add(4).readU32() & 255;
+    if (type !== GLOB_DAT) continue;
+    const index = X64 ? r.add(12).readU32() : r.add(4).readU32() >>> 8;
+    const name = strings.address.add(symbols.address.add(index * (X64 ? 24 : 16)).readU32()).readUtf8String();
+    // Offsets are from where the file was meant to go: 0, unless it has a fixed place.
+    const offset = ptr((X64 ? r.readU64() : r.readU32()).toString());
+    const slot = offset.compare(m.base) >= 0 ? offset : m.base.add(offset);
+    if (!importSlots.has(slot.toString())) importSlots.set(slot.toString(), { slot, name });
+  }
+}
+
+let winsock = null;
+
+/* Windows programs often import network functions by number instead of by name. */
+function winsockName(target) {
+  if (winsock === null) {
+    winsock = new Map();
+    for (const m of Process.enumerateModules()) {
+      if (!/^(ws2_32|wsock32)\.dll$/i.test(m.name)) continue;
+      for (const e of m.enumerateExports()) if (e.name) winsock.set(e.address.toString(), e.name);
+    }
+  }
+  return winsock.get(target.toString());
+}
+
+/* Frida leaves out what is imported by number. The table itself has every address. */
+function addNumberedImports(m) {
+  const pe = m.base.add(m.base.add(0x3c).readU32());
+  const directory = pe.add(24 + (X64 ? 112 : 96) + 12 * 8);     // where the import address table is
+  const start = m.base.add(directory.readU32()), size = directory.add(4).readU32();
+  for (let at = 0; at < size; at += Process.pointerSize) {
+    const slot = start.add(at);
+    const name = importSlots.has(slot.toString()) ? undefined : winsockName(slot.readPointer());
+    if (name) importSlots.set(slot.toString(), { slot, name });
+  }
+}
+
 function refreshModules() {
   tracedModules = [];
   importSlots = new Map();
@@ -182,6 +231,8 @@ function refreshModules() {
     for (const i of m.enumerateImports()) {
       if (i.slot) importSlots.set(i.slot.toString(), i);
     }
+    if (WINDOWS) addNumberedImports(m);
+    else addTableEntries(m);
   }
   // Calls into code that is recorded too are followed, not summarized.
   for (const [slot, i] of importSlots) {
@@ -189,8 +240,16 @@ function refreshModules() {
     if (target === null) {
       try { target = i.slot.readPointer(); } catch (e) { /* unreadable */ }
     }
-    if (target !== null && tracedAt(target)) importSlots.delete(slot);
-    else importSlots.set(slot, i.name);
+    if (target === null || target.isNull()) importSlots.delete(slot);
+    else if (tracedAt(target)) importSlots.delete(slot);
+    else {
+      const name = (WINDOWS && winsockName(target)) || i.name;
+      if (!name) { importSlots.delete(slot); continue; }
+      importSlots.set(slot, name);
+      targets[target.toString()] = name;
+      // On Linux the table may hold the variant of a function chosen for this processor.
+      try { targets[i.slot.readPointer().toString()] = name; } catch (e) { /* unreadable */ }
+    }
   }
 }
 
@@ -231,7 +290,8 @@ function slotOf(insn, deep) {
   }
   if (op.type !== 'mem') return null;
   const v = op.value;
-  if (v.base === 'rip') return insn.next.add(v.disp).toString();
+  // Not insn.next: inside the recorder that is not an address in the program.
+  if (v.base === 'rip') return insn.address.add(insn.size + v.disp).toString();
   if (!v.base && !v.index) return ptr(v.disp).toString();
   // 32-bit position independent stubs reach the table through ebx.
   if (v.base === 'ebx' && !v.index && deep) return gotOf(insn.address).add(v.disp).toString();
@@ -246,7 +306,9 @@ function transform(iterator) {
     if (wanted) {
       const slot = slotOf(insn);
       const name = slot === null ? undefined : importSlots.get(slot);
-      iterator.putCallout(COMPARES.has(name) ? log.cm.on_compare : log.cm.on_insn, insn.address);
+      // A call through a register: only the log can tell where it went.
+      const blind = insn.mnemonic === 'call' && insn.operands[0].type === 'reg';
+      iterator.putCallout(blind || COMPARES.has(name) ? log.cm.on_compare : log.cm.on_insn, insn.address);
     }
     iterator.keep();
   } while ((insn = iterator.next()) !== null);
@@ -305,6 +367,8 @@ function lastWords(reason) {
   ask({ type: 'flushed' });
 }
 
+const CONSTANTS_LIMIT = 16 << 20;
+
 function finish(reason) {
   if ((followed === null && !paused) || finished) return;
   pause();
@@ -323,12 +387,21 @@ function finish(reason) {
     try { bytes = ptr(r.base).readByteArray(r.size); } catch (e) { return; }
     send({ type: 'code', index: i, base: r.base, module: r.module, start: r.start }, bytes);
   });
+  // Text the program compares with is often read by its own code, so the reader needs it too.
+  for (const m of tracedModules) {
+    for (const r of m.enumerateRanges('r--')) {
+      if (r.protection !== 'r--' || r.size > CONSTANTS_LIMIT) continue;
+      let bytes = null;
+      try { bytes = r.base.readByteArray(r.size); } catch (e) { continue; }
+      send({ type: 'constants', base: r.base.toString() }, bytes);
+    }
+  }
   const chunk = 50000;
   for (let i = 0; i < n; i += chunk) {
     const k = Math.min(chunk, n - i);
     send({ type: 'trace-part' }, log.base.add(i * RECORD).readByteArray(k * RECORD));
   }
-  send({ type: 'trace', records: n, full: n >= log.limit, reason, slots, stubs,
+  send({ type: 'trace', records: n, full: n >= log.limit, reason, slots, stubs, targets,
          modules: Process.enumerateModules().map(m => [m.name, m.base.toString(), m.size]),
          abi: X64 ? (WINDOWS ? 'win64' : 'sysv') : 'ia32' });
   setTimeout(() => Stalker.garbageCollect(), 50);

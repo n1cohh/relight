@@ -1,6 +1,7 @@
 """Real programs, watched for real: compiled from tests/clients and run under Frida."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,13 +15,16 @@ from relight.pack import load
 from relight.report import pieces
 
 CLIENTS = Path(__file__).parent / "clients"
-pytestmark = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("gcc"), reason="needs Linux and gcc")
+WINDOWS = sys.platform == "win32"
+pytestmark = pytest.mark.skipif(not (WINDOWS or sys.platform == "linux") or not shutil.which("gcc"),
+                                reason="needs gcc on Linux or Windows")
 LOGIN = bytes.fromhex("000a07 39300000 05") + b"guest"
 
 
 def build(folder, name, *flags):
-    out = folder / name
-    done = subprocess.run(["gcc", *flags, "-o", out, CLIENTS / f"{name}.c"], capture_output=True, text=True,
+    out = folder / (f"{name}.exe" if WINDOWS else name)
+    libraries = ["-lws2_32"] if WINDOWS else []
+    done = subprocess.run(["gcc", *flags, "-o", out, CLIENTS / f"{name}.c", *libraries], capture_output=True, text=True,
                           check=False)
     if done.returncode:
         if "-m32" in flags:
@@ -29,8 +33,29 @@ def build(folder, name, *flags):
     return str(out)
 
 
-@pytest.fixture(params=["-O0", "-O2", "-m32 -O2"])
+def build_visual_c(folder, name, machine):
+    """What most Windows games were made with. Its programs call through the import table directly."""
+    programs = os.environ.get("ProgramFiles(x86)", "")
+    where = Path(programs, "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    if not where.exists():
+        pytest.skip("no Visual C++ here")
+    studio = subprocess.run([where, "-latest", "-products", "*", "-property", "installationPath"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    script = folder / "build.bat"
+    script.write_text(f'call "{studio}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {machine}\n'
+                      f'cl /nologo /O2 /MD "{CLIENTS / name}.c" /Fe"{folder / name}.exe" ws2_32.lib\n')
+    done = subprocess.run(["cmd", "/c", str(script)], cwd=folder, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return str(folder / f"{name}.exe")
+
+
+VISUAL_C = ["visual-c x64", "visual-c x86"] if WINDOWS else []
+
+
+@pytest.fixture(params=["-O0", "-O2", "-O2 -fno-plt", "-O2 -DOWN_STRCMP", "-m32 -O2", *VISUAL_C])
 def binary(tmp_path, request):
+    if request.param.startswith("visual-c"):
+        return build_visual_c(tmp_path, "binary", request.param.split()[1])
     return build(tmp_path, "binary", *request.param.split())
 
 
@@ -45,7 +70,8 @@ def test_xray_reads_the_format_out_of_the_program(binary):
     assert any(u.kind == "size" and u.detail == "recv" for u in by_start[0].uses)
     assert any(u.kind == "compare" and u.detail == 7 for u in by_start[2].uses)
     assert (by_start[3].size, by_start[3].order) == (4, "little")
-    assert any(u.kind == "compare" and u.detail == 31 for u in by_start[7].uses)
+    # `length >= 32` is written as "above 31" by gcc and as "32 or more" by Visual C++.
+    assert any(u.kind == "compare" and u.detail in (31, 32) for u in by_start[7].uses)
     assert any(u.kind == "text" and u.detail == b"guest" for u in by_start[8].uses)
     assert pieces(report)
 
