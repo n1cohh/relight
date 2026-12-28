@@ -70,7 +70,8 @@ def test_xray_reads_the_format_out_of_the_program(binary):
     assert any(u.kind == "size" and u.detail == "recv" for u in by_start[0].uses)
     assert any(u.kind == "compare" and u.detail == 7 for u in by_start[2].uses)
     assert (by_start[3].size, by_start[3].order) == (4, "little")
-    assert any(u.kind == "compare" and u.detail == 31 for u in by_start[7].uses)
+    # `length >= 32` is written as "above 31" by gcc and as "32 or more" by Visual C++.
+    assert any(u.kind == "compare" and u.detail in (31, 32) for u in by_start[7].uses)
     assert any(u.kind == "text" and u.detail == b"guest" for u in by_start[8].uses)
     assert pieces(report)
 
