@@ -1,0 +1,38 @@
+[game]
+title = "Warmux"
+about = "Turn-based artillery with penguins. Formerly Wormux."
+client = "11.04"
+dead = "The list of index servers at www.warmux.org/server_list is gone, so the game finds no internet battles."
+
+# The game first asks a web page where the index servers are.
+[services.list]
+kind = "http"
+port = 80
+hosts = ["www.warmux.org"]
+
+# The index server keeps the list of public battles. The battles themselves
+# run on the players' computers.
+[services.index]
+kind = "tcp"
+port = 9997
+
+[services.index.hears]
+frame = "header"
+header = ["id:u32be", "size:u32be"]
+type = "id"
+size = "size"
+counts = "message"
+
+[services.index.hears.messages]
+hello = { id = 1, fields = ["version:text(u32be)"] }
+host = { id = 2, fields = ["name:text(u32be)", "locked:bool(u32be)", "port:u32be"] }
+list = { id = 3 }
+
+# Answers have no header: the game knows what it asked.
+[services.index.says.messages]
+welcome = ["id:u32be=1", "sign:text(u32be)=MassMurder!"]
+games = ["games:list(u32be, game)"]
+hosted = ["answer:text(u32be)"]           # "OK", or anything else of up to 5 letters for no
+
+[types]
+game = ["ip:ip4le", "port:u32be", "locked:bool(u32be)", "name:text(u32be)"]

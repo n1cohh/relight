@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "relight"
+description = "Bring back the servers of dead online games by asking the game what they used to say"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dynamic = ["version"]
+dependencies = ["capstone>=5", "frida>=17"]
+keywords = ["game-preservation", "reverse-engineering", "server-emulator", "mcp", "frida"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff"]
+
+[project.scripts]
+relight = "relight.cli:main"
+
+[tool.hatch.version]
+path = "relight/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["relight"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+builtins = ["on"]
+line-length = 120
