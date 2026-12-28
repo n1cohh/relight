@@ -207,6 +207,18 @@ function winsockName(target) {
   return winsock.get(target.toString());
 }
 
+/* Frida leaves out what is imported by number. The table itself has every address. */
+function addNumberedImports(m) {
+  const pe = m.base.add(m.base.add(0x3c).readU32());
+  const directory = pe.add(24 + (X64 ? 112 : 96) + 12 * 8);     // where the import address table is
+  const start = m.base.add(directory.readU32()), size = directory.add(4).readU32();
+  for (let at = 0; at < size; at += Process.pointerSize) {
+    const slot = start.add(at);
+    const name = importSlots.has(slot.toString()) ? undefined : winsockName(slot.readPointer());
+    if (name) importSlots.set(slot.toString(), { slot, name });
+  }
+}
+
 function refreshModules() {
   tracedModules = [];
   importSlots = new Map();
@@ -219,7 +231,8 @@ function refreshModules() {
     for (const i of m.enumerateImports()) {
       if (i.slot) importSlots.set(i.slot.toString(), i);
     }
-    if (!WINDOWS) addTableEntries(m);
+    if (WINDOWS) addNumberedImports(m);
+    else addTableEntries(m);
   }
   // Calls into code that is recorded too are followed, not summarized.
   for (const [slot, i] of importSlots) {
