@@ -14,13 +14,16 @@ from relight.pack import load
 from relight.report import pieces
 
 CLIENTS = Path(__file__).parent / "clients"
-pytestmark = pytest.mark.skipif(sys.platform != "linux" or not shutil.which("gcc"), reason="needs Linux and gcc")
+WINDOWS = sys.platform == "win32"
+pytestmark = pytest.mark.skipif(not (WINDOWS or sys.platform == "linux") or not shutil.which("gcc"),
+                                reason="needs gcc on Linux or Windows")
 LOGIN = bytes.fromhex("000a07 39300000 05") + b"guest"
 
 
 def build(folder, name, *flags):
-    out = folder / name
-    done = subprocess.run(["gcc", *flags, "-o", out, CLIENTS / f"{name}.c"], capture_output=True, text=True,
+    out = folder / (f"{name}.exe" if WINDOWS else name)
+    libraries = ["-lws2_32"] if WINDOWS else []
+    done = subprocess.run(["gcc", *flags, "-o", out, CLIENTS / f"{name}.c", *libraries], capture_output=True, text=True,
                           check=False)
     if done.returncode:
         if "-m32" in flags:

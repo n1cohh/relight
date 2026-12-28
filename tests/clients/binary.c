@@ -2,20 +2,24 @@
  *   u16 big-endian length | u8 type | body
  * type 7: u32 little-endian player id (not 0), u8 name length, the name "guest"
  * type 9: u16 big-endian map number, must be below 12 */
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 static int get(int s, uint8_t *b, int n) {
   int have = 0;
   while (have < n) {
-    int r = recv(s, b + have, n - have, 0);
+    int r = recv(s, (char *)b + have, n - have, 0);
     if (r <= 0) return 0;
     have += r;
   }
@@ -23,6 +27,10 @@ static int get(int s, uint8_t *b, int n) {
 }
 
 int main(int argc, char **argv) {
+#ifdef _WIN32
+  WSADATA w;
+  WSAStartup(MAKEWORD(2, 2), &w);
+#endif
   struct addrinfo hint = {0}, *where;
   hint.ai_family = AF_INET;
   hint.ai_socktype = SOCK_STREAM;
