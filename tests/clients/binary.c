@@ -26,6 +26,15 @@ static int get(int s, uint8_t *b, int n) {
   return 1;
 }
 
+#ifdef OWN_STRCMP
+/* The loop Visual C++ writes in place of strcmp. */
+static int same(const char *a, const char *b) {
+  for (; *a == *b; a++, b++) if (!*a) return 0;
+  return 1;
+}
+#define strcmp same
+#endif
+
 int main(int argc, char **argv) {
 #ifdef _WIN32
   WSADATA w;

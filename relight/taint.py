@@ -72,6 +72,7 @@ class Trace:
     modules: list = field(default_factory=list)     # (name, start, size)
     stubs: dict = field(default_factory=dict)       # address of a jump to an import -> function name
     targets: dict = field(default_factory=dict)     # address of an imported function -> its name
+    constants: list = field(default_factory=list)   # (base, bytes) of data the program cannot change
 
     def __len__(self):
         return len(self.records) // RECORD.size
@@ -172,6 +173,10 @@ class Analyzer:
         self.cs.detail = True
         self.code = sorted(trace.code, key=lambda c: c[0])
         self.bases = [c[0] for c in self.code]
+        self.constants = sorted(trace.constants, key=lambda c: c[0])
+        self.constant_bases = [c[0] for c in self.constants]
+        self.loaded = {}        # register -> address of the single byte it was loaded from
+        self.literal = (0, 0)   # the text being compared letter by letter: first and last address
         self.decoded = {}
         self.memory = {}        # address -> label
         self.regs = {}          # name -> list of labels, one per byte
@@ -325,6 +330,7 @@ class Analyzer:
                 pending = None
                 if self.regs or self.memory:
                     self._step(insn, values)
+                    self._track_loads(insn, values)
             elif kind == 2 and pending:
                 blob = struct.pack("<16Q", *values)
                 self._compare_text(pending, blob[:64], blob[64:], previous_labels)
@@ -395,6 +401,7 @@ class Analyzer:
         """An untraced library function: note what it was given, keep copies going."""
         plain = name.split("@")[0]
         self.calls.append((self.order, plain))
+        self.loaded.clear()
         args = self._arguments(values, jumped)
         size_at = SIZES.get(plain)
         for i, (value, labels) in enumerate(args):
@@ -471,6 +478,57 @@ class Analyzer:
             else:
                 self._use("scan", held[0], bytes([args[1][0] & 0xFF]), pc)
 
+    # Compilers often write strcmp out as a loop in the game's own code.
+
+    def _constant(self, address, size):
+        i = bisect_right(self.constant_bases, address) - 1
+        if i < 0:
+            return b""
+        base, data = self.constants[i]
+        return data[address - base:address - base + size]
+
+    def _track_loads(self, insn, values):
+        if self.loaded:
+            for reg in insn.written:
+                self.loaded.pop(reg[0], None)
+        if insn.mnemonic in ("mov", "movzx", "movsx") and insn.ops[1][0] == "m" and insn.ops[1][2] == 1:
+            address = self._address(insn.ops[1][1], insn, values)
+            if address is not None and insn.ops[0][1]:
+                self.loaded[insn.ops[0][1][0]] = address
+
+    def _byte_source(self, op, insn, values):
+        if op[0] == "m" and op[2] == 1:
+            return self._address(op[1], insn, values)
+        return self.loaded.get(op[1][0]) if op[0] == "r" and op[1] else None
+
+    def _letter(self, insn, values):
+        """Is this one letter of a received text against one of a text in the program?"""
+        here, there = (self._byte_source(op, insn, values) for op in insn.ops)
+        if here is None or there is None:
+            return False
+        if not self._constant(there, 1):
+            here, there = there, here
+        if there in self.memory or self._constant(here, 1):
+            return False
+        first, last = self.literal
+        if first < there <= last:
+            return here in self.memory
+        # The first letter is sometimes compared on its own, before the loop.
+        before = self._constant(there - 1, 1)
+        if before and any(u.kind == "compare" and u.detail == before[0]
+                          and u.offsets == tuple(o & 0xFFFFFFFF for o in _offsets([self.memory.get(here - 1, EMPTY)]))
+                          for u in self.uses[-4:]):
+            here, there = here - 1, there - 1
+        text, end, _ = self._constant(there, 256).partition(b"\0")
+        if not end or len(text) < 2 or not all(32 <= c < 127 for c in text):
+            return False
+        self.literal = (there, there + len(text))
+        self.literals.append((self.order, "strcmp", text))
+        if here not in self.memory:
+            return False
+        self._use("text", self._text_labels(here)[:len(text)], text, insn.address)
+        return True
+
     def _step(self, insn, values):
         m, ops = insn.mnemonic, insn.ops
         self._check_address(insn, values)
@@ -537,6 +595,8 @@ class Analyzer:
             if m == "sub" and ops[1][0] == "i" and left:
                 # `sub eax, 5` / `je` is how some compilers write a comparison.
                 self._use("minus", left, ops[1][1], insn.address)
+            elif m == "sub":
+                self._letter(insn, values)
             if left or right:
                 self._write(ops[0], insn, values, _merge([left, right], ops[0][2]))
             return
@@ -586,6 +646,8 @@ class Analyzer:
             elif left and insn.ops[1][0] == "i":
                 self._use("bits", left, insn.ops[1][1] & ((1 << (8 * insn.ops[0][2])) - 1), insn.address)
             return
+        if self._letter(insn, values):
+            return
         for mine, other, op in ((left, right, insn.ops[1]), (right, left, insn.ops[0])):
             if not mine or other:
                 continue
@@ -594,6 +656,10 @@ class Analyzer:
                 detail = op[1] & ((1 << (8 * insn.ops[0][2])) - 1)
             elif op[0] == "r" and op[1] and not op[1][0].startswith("xmm"):
                 detail = self._value(op[1], values)
+            elif op[0] == "m" and op[2] <= 8:
+                address = self._address(op[1], insn, values)
+                fixed = self._constant(address, op[2]) if address is not None else b""
+                detail = int.from_bytes(fixed, "little") if len(fixed) == op[2] else None
             self._use("compare", mine, detail, insn.address)
 
 

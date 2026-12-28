@@ -193,6 +193,20 @@ function addTableEntries(m) {
   }
 }
 
+let winsock = null;
+
+/* Windows programs often import network functions by number instead of by name. */
+function winsockName(target) {
+  if (winsock === null) {
+    winsock = new Map();
+    for (const m of Process.enumerateModules()) {
+      if (!/^(ws2_32|wsock32)\.dll$/i.test(m.name)) continue;
+      for (const e of m.enumerateExports()) if (e.name) winsock.set(e.address.toString(), e.name);
+    }
+  }
+  return winsock.get(target.toString());
+}
+
 function refreshModules() {
   tracedModules = [];
   importSlots = new Map();
@@ -216,10 +230,12 @@ function refreshModules() {
     if (target === null || target.isNull()) importSlots.delete(slot);
     else if (tracedAt(target)) importSlots.delete(slot);
     else {
-      importSlots.set(slot, i.name);
-      targets[target.toString()] = i.name;
+      const name = (WINDOWS && winsockName(target)) || i.name;
+      if (!name) { importSlots.delete(slot); continue; }
+      importSlots.set(slot, name);
+      targets[target.toString()] = name;
       // On Linux the table may hold the variant of a function chosen for this processor.
-      try { targets[i.slot.readPointer().toString()] = i.name; } catch (e) { /* unreadable */ }
+      try { targets[i.slot.readPointer().toString()] = name; } catch (e) { /* unreadable */ }
     }
   }
 }
@@ -338,6 +354,8 @@ function lastWords(reason) {
   ask({ type: 'flushed' });
 }
 
+const CONSTANTS_LIMIT = 16 << 20;
+
 function finish(reason) {
   if ((followed === null && !paused) || finished) return;
   pause();
@@ -356,6 +374,15 @@ function finish(reason) {
     try { bytes = ptr(r.base).readByteArray(r.size); } catch (e) { return; }
     send({ type: 'code', index: i, base: r.base, module: r.module, start: r.start }, bytes);
   });
+  // Text the program compares with is often read by its own code, so the reader needs it too.
+  for (const m of tracedModules) {
+    for (const r of m.enumerateRanges('r--')) {
+      if (r.protection !== 'r--' || r.size > CONSTANTS_LIMIT) continue;
+      let bytes = null;
+      try { bytes = r.base.readByteArray(r.size); } catch (e) { continue; }
+      send({ type: 'constants', base: r.base.toString() }, bytes);
+    }
+  }
   const chunk = 50000;
   for (let i = 0; i < n; i += chunk) {
     const k = Math.min(chunk, n - i);

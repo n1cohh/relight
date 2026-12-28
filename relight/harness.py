@@ -65,7 +65,7 @@ class Harness:
         self.on_event = on_event
         self.names: dict[str, str] = {}
         self.trace: Trace | None = None
-        self._parts, self._code = [], []
+        self._parts, self._code, self._constants = [], [], []
         self._traced, self._exited = threading.Event(), threading.Event()
         self._lock = threading.Lock()
         self.pid = None
@@ -130,13 +130,15 @@ class Harness:
             self.script.post({"type": f"answer-{m['id']}"})
         elif kind == "code":
             self._code.append((int(m["base"], 16), data, m["module"], int(m["start"], 16)))
+        elif kind == "constants":
+            self._constants.append((int(m["base"], 16), data))
         elif kind == "trace-part":
             self._parts.append(data)
         elif kind == "trace":
             self.trace = Trace(b"".join(self._parts), self._code, m["slots"], m["abi"], m["full"],
                                [(n, int(b, 16), z) for n, b, z in m["modules"]], m["stubs"],
-                               m["targets"])
-            self._parts, self._code = [], []
+                               m["targets"], self._constants)
+            self._parts, self._code, self._constants = [], [], []
             self._traced.set()
         else:
             self._add(kind, m)
@@ -158,7 +160,7 @@ class Harness:
 
     def arm(self):
         """Forget what was recorded and start again with the next bytes the game receives."""
-        self.trace, self._parts, self._code = None, [], []
+        self.trace, self._parts, self._code, self._constants = None, [], [], []
         self._traced.clear()
         import frida
         try:

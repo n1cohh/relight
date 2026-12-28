@@ -52,7 +52,7 @@ def build_visual_c(folder, name, machine):
 VISUAL_C = ["visual-c x64", "visual-c x86"] if WINDOWS else []
 
 
-@pytest.fixture(params=["-O0", "-O2", "-O2 -fno-plt", "-m32 -O2", *VISUAL_C])
+@pytest.fixture(params=["-O0", "-O2", "-O2 -fno-plt", "-O2 -DOWN_STRCMP", "-m32 -O2", *VISUAL_C])
 def binary(tmp_path, request):
     if request.param.startswith("visual-c"):
         return build_visual_c(tmp_path, "binary", request.param.split()[1])
