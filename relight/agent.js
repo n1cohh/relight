@@ -147,6 +147,7 @@ function hook(name, callbacks) {
 
 let tracedModules = [];
 let importSlots = new Map();    // address of an import table slot -> function name
+let targets = {};               // address of an imported function -> its name
 let stubs = {};                 // address of a stub that jumps through a slot -> function name
 
 function wantModule(m) {
@@ -190,7 +191,10 @@ function refreshModules() {
       try { target = i.slot.readPointer(); } catch (e) { /* unreadable */ }
     }
     if (target !== null && tracedAt(target)) importSlots.delete(slot);
-    else importSlots.set(slot, i.name);
+    else {
+      importSlots.set(slot, i.name);
+      if (target !== null) targets[target.toString()] = i.name;
+    }
   }
 }
 
@@ -246,7 +250,9 @@ function transform(iterator) {
     if (wanted) {
       const slot = slotOf(insn);
       const name = slot === null ? undefined : importSlots.get(slot);
-      iterator.putCallout(COMPARES.has(name) ? log.cm.on_compare : log.cm.on_insn, insn.address);
+      // A call through a register: only the log can tell where it went.
+      const blind = insn.mnemonic === 'call' && insn.operands[0].type === 'reg';
+      iterator.putCallout(blind || COMPARES.has(name) ? log.cm.on_compare : log.cm.on_insn, insn.address);
     }
     iterator.keep();
   } while ((insn = iterator.next()) !== null);
@@ -328,7 +334,7 @@ function finish(reason) {
     const k = Math.min(chunk, n - i);
     send({ type: 'trace-part' }, log.base.add(i * RECORD).readByteArray(k * RECORD));
   }
-  send({ type: 'trace', records: n, full: n >= log.limit, reason, slots, stubs,
+  send({ type: 'trace', records: n, full: n >= log.limit, reason, slots, stubs, targets,
          modules: Process.enumerateModules().map(m => [m.name, m.base.toString(), m.size]),
          abi: X64 ? (WINDOWS ? 'win64' : 'sysv') : 'ia32' });
   setTimeout(() => Stalker.garbageCollect(), 50);

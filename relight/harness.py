@@ -134,7 +134,8 @@ class Harness:
             self._parts.append(data)
         elif kind == "trace":
             self.trace = Trace(b"".join(self._parts), self._code, m["slots"], m["abi"], m["full"],
-                               [(n, int(b, 16), z) for n, b, z in m["modules"]], m["stubs"])
+                               [(n, int(b, 16), z) for n, b, z in m["modules"]], m["stubs"],
+                               m["targets"])
             self._parts, self._code = [], []
             self._traced.set()
         else:
@@ -159,7 +160,11 @@ class Harness:
         """Forget what was recorded and start again with the next bytes the game receives."""
         self.trace, self._parts, self._code = None, [], []
         self._traced.clear()
-        self.script.exports_sync.arm()
+        import frida
+        try:
+            self.script.exports_sync.arm()
+        except frida.InvalidOperationError:     # the game ended in the meantime
+            pass
 
     def finish_trace(self, timeout=20.0) -> Trace | None:
         """Stop recording and fetch the log. None if the game received nothing."""

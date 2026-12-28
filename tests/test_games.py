@@ -32,7 +32,7 @@ def build(folder, name, *flags):
     return str(out)
 
 
-@pytest.fixture(params=["-O0", "-O2", "-m32 -O2"])
+@pytest.fixture(params=["-O0", "-O2", "-O2 -fno-plt", "-m32 -O2"])
 def binary(tmp_path, request):
     return build(tmp_path, "binary", *request.param.split())
 

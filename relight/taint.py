@@ -71,6 +71,7 @@ class Trace:
     full: bool = False
     modules: list = field(default_factory=list)     # (name, start, size)
     stubs: dict = field(default_factory=dict)       # address of a jump to an import -> function name
+    targets: dict = field(default_factory=dict)     # address of an imported function -> its name
 
     def __len__(self):
         return len(self.records) // RECORD.size
@@ -179,6 +180,7 @@ class Analyzer:
         self.order = 0
         self.literals, self.calls = [], []
         self.stubs = {int(k, 0) if isinstance(k, str) else k: v for k, v in trace.stubs.items()}
+        self.targets = {int(k, 0) if isinstance(k, str) else k: v for k, v in trace.targets.items()}
         self.slots = {int(k, 0) if isinstance(k, str) else k: v for k, v in trace.slots.items()}
 
     # -- code ------------------------------------------------------------
@@ -320,9 +322,9 @@ class Analyzer:
                         pending = (name, values, pc, insn.mnemonic == "jmp")
                         previous_labels = self._call(name, values, pc, insn.mnemonic == "jmp")
                         continue
+                pending = None
                 if self.regs or self.memory:
                     self._step(insn, values)
-                pending = None
             elif kind == 2 and pending:
                 blob = struct.pack("<16Q", *values)
                 self._compare_text(pending, blob[:64], blob[64:], previous_labels)
@@ -330,7 +332,7 @@ class Analyzer:
                 buf, size, conn, offset = values[:4]
                 for i in range(size):
                     self.memory[buf + i] = frozenset(((conn << 32) | (offset + i),))
-                for name in ("rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"):
+                for name in SHADOW_CALLER_SAVED[self.trace.abi]:
                     self.regs.pop(name, None)
                 want = asked[-1][1] if asked and asked[-1][0] == conn else 0
                 received.append(Received(conn, offset, size, want, self.order))
@@ -343,6 +345,8 @@ class Analyzer:
     def _import(self, insn, values):
         if not insn.ops:
             return None
+        if insn.ops[0][0] == "r":
+            return self.targets.get(self._value(insn.ops[0][1], values)) if insn.ops[0][1] else None
         if insn.ops[0][0] == "i":               # call stub; stub: jmp [slot]
             if insn.branch is None:
                 insn.branch = self._stub(insn.ops[0][1]) or False
