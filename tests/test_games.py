@@ -1,6 +1,7 @@
 """Real programs, watched for real: compiled from tests/clients and run under Frida."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -32,8 +33,29 @@ def build(folder, name, *flags):
     return str(out)
 
 
-@pytest.fixture(params=["-O0", "-O2", "-O2 -fno-plt", "-m32 -O2"])
+def build_visual_c(folder, name, machine):
+    """What most Windows games were made with. Its programs call through the import table directly."""
+    programs = os.environ.get("ProgramFiles(x86)", "")
+    where = Path(programs, "Microsoft Visual Studio", "Installer", "vswhere.exe")
+    if not where.exists():
+        pytest.skip("no Visual C++ here")
+    studio = subprocess.run([where, "-latest", "-products", "*", "-property", "installationPath"],
+                            capture_output=True, text=True, check=True).stdout.strip()
+    script = folder / "build.bat"
+    script.write_text(f'call "{studio}\\VC\\Auxiliary\\Build\\vcvarsall.bat" {machine}\n'
+                      f'cl /nologo /O2 /MD "{CLIENTS / name}.c" /Fe"{folder / name}.exe" ws2_32.lib\n')
+    done = subprocess.run(["cmd", "/c", str(script)], cwd=folder, capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return str(folder / f"{name}.exe")
+
+
+VISUAL_C = ["visual-c x64", "visual-c x86"] if WINDOWS else []
+
+
+@pytest.fixture(params=["-O0", "-O2", "-O2 -fno-plt", "-m32 -O2", *VISUAL_C])
 def binary(tmp_path, request):
+    if request.param.startswith("visual-c"):
+        return build_visual_c(tmp_path, "binary", request.param.split()[1])
     return build(tmp_path, "binary", *request.param.split())
 
 

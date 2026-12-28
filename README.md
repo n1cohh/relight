@@ -84,8 +84,9 @@ That is one game with a small protocol. It does not say how Relight does on a bi
 - **One game so far.** Warmux needed a server that lists battles; the battles run on the players' computers. A game whose
   server ran the world needs much more work in `rules.py`, and nothing can recover rules that only the server knew.
 - **Encryption.** The x-ray follows bytes from the network. Data the game decrypts in a library first is not followed yet.
-- **Windows and macOS.** The code for Windows games, 32 and 64 bits, is written and has not been tried on one. Everything
-  above was tested on Linux, with 32-bit and 64-bit programs. macOS and ARM are not supported.
+- **Windows and macOS.** On 64-bit Windows the x-ray and `ask` are tested on small programs built for the purpose, not on a
+  real game yet. The code for 32-bit Windows games is written and untested. The Warmux results above are from Linux.
+  macOS and ARM are not supported.
 - **Anti-cheat and packed programs** usually refuse to run this way. Relight does not try to get around them.
 - **Text protocols.** `watch` shows the words a game compares. `ask` is made for binary protocols over TCP.
 

@@ -171,6 +171,28 @@ function prepareRecorder() {
     mark: new NativeFunction(cm.mark, 'void', ['uint64', 'uint64', 'uint64', 'uint64', 'uint64']) };
 }
 
+/* Programs built without stubs keep imports in a part of the table that Frida does
+ * not list. The relocations say which slot is for which function. */
+function addTableEntries(m) {
+  const sections = {};
+  for (const x of m.enumerateSections()) sections[x.name] = x;
+  const relocations = sections[X64 ? '.rela.dyn' : '.rel.dyn'];
+  const symbols = sections['.dynsym'], strings = sections['.dynstr'];
+  if (!relocations || !symbols || !strings) return;
+  const size = X64 ? 24 : 8, GLOB_DAT = 6;
+  for (let at = 0; at + size <= relocations.size; at += size) {
+    const r = relocations.address.add(at);
+    const type = X64 ? r.add(8).readU32() : r.add(4).readU32() & 255;
+    if (type !== GLOB_DAT) continue;
+    const index = X64 ? r.add(12).readU32() : r.add(4).readU32() >>> 8;
+    const name = strings.address.add(symbols.address.add(index * (X64 ? 24 : 16)).readU32()).readUtf8String();
+    // Offsets are from where the file was meant to go: 0, unless it has a fixed place.
+    const offset = ptr((X64 ? r.readU64() : r.readU32()).toString());
+    const slot = offset.compare(m.base) >= 0 ? offset : m.base.add(offset);
+    if (!importSlots.has(slot.toString())) importSlots.set(slot.toString(), { slot, name });
+  }
+}
+
 function refreshModules() {
   tracedModules = [];
   importSlots = new Map();
@@ -183,6 +205,7 @@ function refreshModules() {
     for (const i of m.enumerateImports()) {
       if (i.slot) importSlots.set(i.slot.toString(), i);
     }
+    if (!WINDOWS) addTableEntries(m);
   }
   // Calls into code that is recorded too are followed, not summarized.
   for (const [slot, i] of importSlots) {
@@ -190,10 +213,11 @@ function refreshModules() {
     if (target === null) {
       try { target = i.slot.readPointer(); } catch (e) { /* unreadable */ }
     }
-    if (target !== null && tracedAt(target)) importSlots.delete(slot);
+    if (target === null || target.isNull()) importSlots.delete(slot);
+    else if (tracedAt(target)) importSlots.delete(slot);
     else {
       importSlots.set(slot, i.name);
-      if (target !== null) targets[target.toString()] = i.name;
+      targets[target.toString()] = i.name;
       // On Linux the table may hold the variant of a function chosen for this processor.
       try { targets[i.slot.readPointer().toString()] = i.name; } catch (e) { /* unreadable */ }
     }
@@ -237,7 +261,8 @@ function slotOf(insn, deep) {
   }
   if (op.type !== 'mem') return null;
   const v = op.value;
-  if (v.base === 'rip') return insn.next.add(v.disp).toString();
+  // Not insn.next: inside the recorder that is not an address in the program.
+  if (v.base === 'rip') return insn.address.add(insn.size + v.disp).toString();
   if (!v.base && !v.index) return ptr(v.disp).toString();
   // 32-bit position independent stubs reach the table through ebx.
   if (v.base === 'ebx' && !v.index && deep) return gotOf(insn.address).add(v.disp).toString();
