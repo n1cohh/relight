@@ -194,6 +194,8 @@ function refreshModules() {
     else {
       importSlots.set(slot, i.name);
       if (target !== null) targets[target.toString()] = i.name;
+      // On Linux the table may hold the variant of a function chosen for this processor.
+      try { targets[i.slot.readPointer().toString()] = i.name; } catch (e) { /* unreadable */ }
     }
   }
 }
