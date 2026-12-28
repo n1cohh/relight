@@ -50,7 +50,7 @@ solved with 19 questions in 35 s
 Python 3.11 or later.
 
 ```sh
-git clone <this repository> relight && cd relight
+git clone https://github.com/n1cohh/relight && cd relight
 pip install .
 ```
 
